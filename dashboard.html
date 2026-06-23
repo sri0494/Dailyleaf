@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DayLeaf — Progress</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+
+<div id="loadingOverlay" class="loading-overlay">
+  <div class="loading-card">
+    <div class="loading-spinner"></div>
+    <p>Loading your progress…</p>
+  </div>
+</div>
+
+<header class="app-header">
+  <div class="brand">
+    <span class="brand-mark">✓</span>
+    <h1>DayLeaf</h1>
+  </div>
+  <div class="header-actions">
+    <span class="username-chip" id="usernameChip"></span>
+    <a href="/" class="btn-outline">⬅ Back to App</a>
+  </div>
+</header>
+
+<main style="max-width:1100px;margin:0 auto;padding:24px">
+  <div class="stat-grid">
+    <div class="stat-card"><div class="stat-label">Total Tasks</div><div class="stat-value" id="totalTasks">—</div></div>
+    <div class="stat-card"><div class="stat-label">Completed</div><div class="stat-value" id="completedTasks">—</div></div>
+    <div class="stat-card"><div class="stat-label">Completion Rate</div><div class="stat-value" id="completionRate">—</div></div>
+    <div class="stat-card overdue"><div class="stat-label">Overdue</div><div class="stat-value" id="overdueCount">—</div></div>
+  </div>
+
+  <div class="chart-grid">
+    <div class="panel"><h2>Open Tasks per List</h2><div class="chart-wrap"><canvas id="listChart"></canvas></div></div>
+    <div class="panel"><h2>Completed — Last 14 Days</h2><div class="chart-wrap"><canvas id="timelineChart"></canvas></div></div>
+  </div>
+
+  <div class="panel">
+    <h2>Next Up</h2>
+    <div id="upcomingList"></div>
+  </div>
+</main>
+
+<footer class="app-footer">Powered by PostgreSQL on Render.</footer>
+
+<script>
+(async function () {
+  'use strict';
+
+  const overlay = document.getElementById('loadingOverlay');
+  const pad2    = n => String(n).padStart(2, '0');
+  const isoDate = (y,m,d) => `${y}-${pad2(m+1)}-${pad2(d)}`;
+  const todayISO = () => { const n=new Date(); return isoDate(n.getFullYear(),n.getMonth(),n.getDate()); };
+
+  async function fetchData() {
+    const res = await fetch('/api/data', { credentials: 'include' });
+    if (res.status === 401) { window.location.href = '/login.html'; return null; }
+    return res.json();
+  }
+
+  const me = await fetch('/api/auth/me', { credentials:'include' }).then(r=>r.ok?r.json():null);
+  if (!me) { window.location.href = '/login.html'; return; }
+  document.getElementById('usernameChip').textContent = '👤 ' + me.user.username;
+
+  const data = await fetchData();
+  if (!data) return;
+
+  const { lists, tasks } = data;
+  const today = todayISO();
+  overlay.hidden = true;
+
+  // Stats
+  const total     = tasks.length;
+  const completed = tasks.filter(t => t.completed).length;
+  const overdue   = tasks.filter(t => !t.completed && t.due && t.due < today).length;
+  const rate      = total > 0 ? Math.round((completed/total)*100) : 0;
+
+  document.getElementById('totalTasks').textContent    = total;
+  document.getElementById('completedTasks').textContent= completed;
+  document.getElementById('completionRate').textContent= rate + '%';
+  document.getElementById('overdueCount').textContent  = overdue;
+
+  // Chart: open tasks per list
+  const lNames=[],lCounts=[],lColors=[];
+  lists.forEach(l => {
+    const cnt = tasks.filter(t=>!t.completed&&t.listId===l.id).length;
+    if (cnt>0) { lNames.push(l.name); lCounts.push(cnt); lColors.push(l.color); }
+  });
+  const listChartEl = document.getElementById('listChart');
+  if (lNames.length) {
+    new Chart(listChartEl.getContext('2d'), {
+      type: 'doughnut',
+      data: { labels: lNames, datasets: [{ data: lCounts, backgroundColor: lColors, borderWidth:0 }] },
+      options: { responsive:true, maintainAspectRatio:false, plugins:{ legend:{ position:'bottom', labels:{ color:'#6B7280', font:{family:'Inter'} } } } }
+    });
+  } else {
+    listChartEl.outerHTML = "<p class='empty-note'>No open tasks yet.</p>";
+  }
+
+  // Chart: completions over last 14 days
+  const days=[],dayLabels=[];
+  const todayMid = new Date(); todayMid.setHours(0,0,0,0);
+  for (let i=13;i>=0;i--) {
+    const d=new Date(todayMid); d.setDate(d.getDate()-i);
+    days.push(isoDate(d.getFullYear(),d.getMonth(),d.getDate()));
+    dayLabels.push(d.toLocaleDateString('en-IN',{day:'2-digit',month:'short'}));
+  }
+  const dayCounts = days.map(ds => tasks.filter(t=>t.completed&&t.completedAt&&String(t.completedAt).slice(0,10)===ds).length);
+
+  const tlEl = document.getElementById('timelineChart');
+  if (completed > 0) {
+    new Chart(tlEl.getContext('2d'), {
+      type: 'bar',
+      data: { labels: dayLabels, datasets: [{ data: dayCounts, backgroundColor: '#3654A6', borderRadius: 4 }] },
+      options: {
+        responsive:true, maintainAspectRatio:false,
+        plugins:{ legend:{display:false} },
+        scales:{
+          x:{ ticks:{color:'#6B7280',font:{size:10}}, grid:{display:false} },
+          y:{ beginAtZero:true, ticks:{color:'#6B7280',precision:0}, grid:{color:'#DEDACD'} }
+        }
+      }
+    });
+  } else {
+    tlEl.outerHTML = "<p class='empty-note'>Complete a task to see your trend here.</p>";
+  }
+
+  // Next up
+  const upcoming = tasks.filter(t=>!t.completed&&t.due).sort((a,b)=>a.due<b.due?-1:1).slice(0,5);
+  const uc = document.getElementById('upcomingList');
+  if (!upcoming.length) {
+    uc.innerHTML = "<p class='empty-note'>No upcoming tasks with due dates.</p>";
+  } else {
+    upcoming.forEach(t => {
+      const listObj = lists.find(l=>l.id===t.listId);
+      const row = document.createElement('div'); row.className='upcoming-row';
+      const ti = document.createElement('span'); ti.className='upcoming-title'; ti.textContent=(t.starred?'★ ':'')+t.title;
+      const mt = document.createElement('span'); mt.className='upcoming-meta';
+      const dueLabel = t.due===today?'Today':(t.due<today?'⚠ Overdue · '+t.due:t.due);
+      mt.textContent = (listObj?listObj.name+' · ':'')+dueLabel;
+      row.append(ti,mt); uc.appendChild(row);
+    });
+  }
+})();
+</script>
+</body>
+</html>

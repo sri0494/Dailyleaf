@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DayLeaf — Tasks &amp; Schedule Planner</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Loading overlay -->
+<div id="loadingOverlay" class="loading-overlay">
+  <div class="loading-card">
+    <div class="loading-spinner"></div>
+    <p id="loadingMsg">Loading your tasks…</p>
+  </div>
+</div>
+
+<header class="app-header">
+  <div class="brand">
+    <span class="brand-mark">✓</span>
+    <h1>DayLeaf</h1>
+  </div>
+  <div class="header-actions">
+    <span class="username-chip" id="usernameChip"></span>
+    <span class="saving-dot" id="savingDot" hidden></span>
+    <button id="themeToggle" class="btn-ghost" aria-label="Toggle dark mode">🌙</button>
+    <button id="settingsToggle" class="btn-ghost" aria-expanded="false">⚙ Settings</button>
+    <a href="/dashboard.html" class="btn-outline">📊 Progress</a>
+  </div>
+</header>
+
+<div id="settingsDrawer" class="settings-drawer" hidden>
+  <div class="settings-row">
+    <button id="notifToggle" class="btn-outline">🔕 Enable reminders</button>
+    <button id="exportBtn"   class="btn-outline">⭳ Export backup (.json)</button>
+    <label  class="btn-outline" style="cursor:pointer">
+      ⭱ Import backup <input type="file" id="importInput" accept="application/json" hidden>
+    </label>
+    <button id="logoutBtn"  class="btn-ghost">⇠ Logout</button>
+    <button id="clearBtn"   class="btn-danger">⨯ Clear all tasks</button>
+  </div>
+</div>
+
+<main class="layout">
+  <nav class="rail" aria-label="Views and lists">
+    <div>
+      <div class="rail-section-label">Views</div>
+      <div class="rail-list">
+        <div class="rail-item" id="smartToday"     role="button" tabindex="0"><span>☀️ Today</span>    <span class="rail-count" id="countToday">0</span></div>
+        <div class="rail-item" id="smartUpcoming"  role="button" tabindex="0"><span>📆 Upcoming</span> <span class="rail-count" id="countUpcoming">0</span></div>
+        <div class="rail-item" id="smartAll"       role="button" tabindex="0"><span>📋 All Tasks</span><span class="rail-count" id="countAll">0</span></div>
+        <div class="rail-item" id="smartCompleted" role="button" tabindex="0"><span>✅ Completed</span><span class="rail-count" id="countCompleted">0</span></div>
+      </div>
+    </div>
+    <div>
+      <div class="rail-section-label">My Lists</div>
+      <div class="rail-list" id="listsContainer"></div>
+      <form id="addListForm" class="add-list-form">
+        <input type="text" id="newListInput" placeholder="New list…" maxlength="30" autocomplete="off">
+        <button type="submit" aria-label="Add list">+</button>
+      </form>
+    </div>
+  </nav>
+
+  <div>
+    <section class="hero-row">
+      <div class="leaf-badge">
+        <span class="leaf-strip" id="leafStrip">—</span>
+        <span class="leaf-day"   id="leafDay">—</span>
+      </div>
+      <form id="quickAddForm" class="quick-add">
+        <input type="text" id="quickTitle" placeholder="Add a task…" autocomplete="off">
+        <input type="date" id="quickDue"   aria-label="Due date">
+        <select id="quickList" aria-label="List"></select>
+        <button type="submit">Add</button>
+      </form>
+      <div class="view-switch">
+        <button type="button" id="viewListBtn" class="active">List</button>
+        <button type="button" id="viewCalBtn">Calendar</button>
+      </div>
+    </section>
+
+    <section id="listViewSection" class="panel">
+      <div class="list-header">
+        <h2 id="viewTitle">Today</h2>
+        <label class="show-completed-wrap" id="showCompletedWrap" hidden>
+          <input type="checkbox" id="showCompletedCheckbox"> Show completed
+        </label>
+      </div>
+      <div id="taskListEl" class="task-list"></div>
+    </section>
+
+    <section id="calendarViewSection" class="panel" hidden>
+      <div class="cal-header">
+        <button id="calPrev" class="cal-nav-btn" aria-label="Prev month">‹</button>
+        <h2 id="calMonthLabel">—</h2>
+        <button id="calNext" class="cal-nav-btn" aria-label="Next month">›</button>
+        <button id="calToday" class="btn-ghost">Today</button>
+      </div>
+      <div class="cal-grid" id="calGrid"></div>
+    </section>
+  </div>
+</main>
+
+<footer class="app-footer">Your tasks are stored securely in a PostgreSQL database on Render.</footer>
+<div id="toastEl" class="toast"></div>
+
+<script>
+(async function () {
+  'use strict';
+
+  // ── State ──────────────────────────────────────────────────────────────────
+  let lists = [], tasks = [];
+  let currentFilter   = { type: 'smart', key: 'today' };
+  let currentView     = 'list';
+  let expandedTaskId  = null;
+  let selectedCalDate = null;
+  let showCompleted   = false;
+  let calYear, calMonth;
+  const NOTIF_KEY     = 'dayleafNotif';
+  const THEME_KEY     = 'dayleafTheme';
+  let notificationsOn = localStorage.getItem(NOTIF_KEY) === '1';
+
+  // ── Helpers ────────────────────────────────────────────────────────────────
+  const pad2 = n => String(n).padStart(2, '0');
+  const isoDate = (y, m, d) => `${y}-${pad2(m+1)}-${pad2(d)}`;
+  const todayISO = () => { const n = new Date(); return isoDate(n.getFullYear(), n.getMonth(), n.getDate()); };
+  const addDaysISO = (s, d) => { const dt = new Date(s + 'T00:00:00'); dt.setDate(dt.getDate()+d); return isoDate(dt.getFullYear(), dt.getMonth(), dt.getDate()); };
+  const hexRgba = (hex, a) => {
+    let h = hex.replace('#','');
+    if (h.length===3) h = h.split('').map(c=>c+c).join('');
+    const b = parseInt(h,16);
+    return `rgba(${(b>>16)&255},${(b>>8)&255},${b&255},${a})`;
+  };
+  const formatTime = t => {
+    const [h,m] = t.split(':').map(Number);
+    return `${((h+11)%12)+1}:${pad2(m)} ${h>=12?'PM':'AM'}`;
+  };
+
+  // ── API client ─────────────────────────────────────────────────────────────
+  async function api(method, url, body) {
+    const res = await fetch(url, {
+      method,
+      credentials: 'include',
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined
+    });
+    if (res.status === 401) { window.location.href = '/login.html'; throw new Error('auth'); }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Request failed');
+    return data;
+  }
+
+  function applyState(result) {
+    if (result.tasks) tasks = result.tasks;
+    if (result.lists) lists = result.lists;
+  }
+
+  // ── Loading / saving indicators ────────────────────────────────────────────
+  const overlay    = document.getElementById('loadingOverlay');
+  const loadingMsg = document.getElementById('loadingMsg');
+  const savingDot  = document.getElementById('savingDot');
+  let   savingCount = 0;
+
+  function showSaving()  { savingCount++; savingDot.hidden = false; }
+  function hideSaving()  { if (--savingCount <= 0) { savingCount = 0; savingDot.hidden = true; } }
+
+  async function safe(fn) {
+    showSaving();
+    try { await fn(); renderAll(); }
+    catch (err) { if (err.message !== 'auth') showToast('❌ ' + err.message); }
+    finally { hideSaving(); }
+  }
+
+  // ── Toast ──────────────────────────────────────────────────────────────────
+  const toastEl = document.getElementById('toastEl');
+  let toastTimer;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 4000);
+  }
+
+  // ── Theme ──────────────────────────────────────────────────────────────────
+  let theme = localStorage.getItem(THEME_KEY) || 'light';
+  const applyTheme = t => { document.body.classList.toggle('dark', t==='dark'); document.getElementById('themeToggle').textContent = t==='dark' ? '☀️' : '🌙'; };
+  applyTheme(theme);
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem(THEME_KEY, theme);
+    applyTheme(theme);
+  });
+
+  // ── Settings drawer ────────────────────────────────────────────────────────
+  const settingsToggle = document.getElementById('settingsToggle');
+  const settingsDrawer = document.getElementById('settingsDrawer');
+  settingsToggle.addEventListener('click', () => {
+    settingsDrawer.hidden = !settingsDrawer.hidden;
+    settingsToggle.setAttribute('aria-expanded', String(!settingsDrawer.hidden));
+  });
+
+  document.getElementById('logoutBtn').addEventListener('click', async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    window.location.href = '/login.html';
+  });
+
+  // Notifications
+  const notifToggleBtn = document.getElementById('notifToggle');
+  function updateNotifUI() { notifToggleBtn.textContent = notificationsOn ? '🔔 Reminders on' : '🔕 Enable reminders'; }
+  updateNotifUI();
+  notifToggleBtn.addEventListener('click', () => {
+    if (!('Notification' in window)) { alert('Notifications not supported in this browser.'); return; }
+    if (!notificationsOn) {
+      Notification.requestPermission().then(p => {
+        if (p === 'granted') { notificationsOn = true; localStorage.setItem(NOTIF_KEY,'1'); updateNotifUI(); }
+        else alert('Notification permission was not granted.');
+      });
+    } else { notificationsOn = false; localStorage.setItem(NOTIF_KEY,'0'); updateNotifUI(); }
+  });
+
+  // Export
+  document.getElementById('exportBtn').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify({ lists, tasks }, null, 2)], { type:'application/json' });
+    const a = Object.assign(document.createElement('a'), {
+      href: URL.createObjectURL(blob),
+      download: `dayleaf-backup-${new Date().toISOString().slice(0,10)}.json`
+    });
+    a.click(); URL.revokeObjectURL(a.href);
+  });
+
+  // Import
+  document.getElementById('importInput').addEventListener('change', async e => {
+    const file = e.target.files[0]; if (!file) return;
+    const text = await file.text();
+    try {
+      const d = JSON.parse(text);
+      if (!Array.isArray(d.lists) || !Array.isArray(d.tasks)) throw new Error('bad');
+      if (!confirm(`Import ${d.tasks.length} task(s)? This replaces your current data.`)) return;
+      // Push each task via API (batch import)
+      showToast('Importing… this may take a moment.');
+      for (const list of d.lists) {
+        try { await api('POST', '/api/lists', { name: list.name, color: list.color }); } catch (_) {}
+      }
+      const freshLists = (await api('GET', '/api/data')).lists;
+      for (const task of d.tasks) {
+        const match = freshLists.find(l => l.name === (d.lists.find(x => x.id === task.listId) || {}).name);
+        if (match) {
+          try { await api('POST', '/api/tasks', { ...task, listId: match.id }); } catch (_) {}
+        }
+      }
+      const fresh = await api('GET', '/api/data');
+      applyState(fresh);
+      setFilter({ type:'smart', key:'today' });
+      showToast('✅ Import complete');
+    } catch { showToast('❌ Invalid backup file'); }
+    e.target.value = '';
+  });
+
+  // Clear all
+  document.getElementById('clearBtn').addEventListener('click', async () => {
+    const n = tasks.filter(t => !t.completed).length;
+    if (!confirm(`Delete all ${tasks.length} task(s)? This can't be undone.`)) return;
+    await safe(async () => {
+      for (const t of [...tasks]) {
+        try { await api('DELETE', `/api/tasks/${t.id}`); } catch (_) {}
+      }
+      tasks = [];
+    });
+  });
+
+  // ── Reminders ──────────────────────────────────────────────────────────────
+  function checkReminders() {
+    if (!notificationsOn) return;
+    const now = new Date();
+    let fired = false;
+    tasks.forEach(t => {
+      if (t.completed || !t.due || t.reminderNotified) return;
+      const dt = new Date(`${t.due}T${t.dueTime || '09:00'}:00`);
+      if (dt <= now) {
+        showToast(`⏰ Due: ${t.title}`);
+        if (Notification.permission === 'granted') {
+          try { new Notification('DayLeaf', { body: t.title }); } catch(_) {}
+        }
+        t.reminderNotified = true; fired = true;
+        api('PUT', `/api/tasks/${t.id}`, { ...t, reminderNotified: true }).catch(() => {});
+      }
+    });
+  }
+  setInterval(() => { checkReminders(); renderLeafBadge(); }, 30000);
+
+  // ── List CRUD ──────────────────────────────────────────────────────────────
+  document.getElementById('addListForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = document.getElementById('newListInput').value.trim();
+    if (!name) return;
+    await safe(async () => {
+      const r = await api('POST', '/api/lists', { name });
+      lists = r.lists;
+      const newest = lists[lists.length - 1];
+      currentFilter = { type:'list', id: newest.id };
+    });
+    document.getElementById('newListInput').value = '';
+  });
+
+  async function deleteList(id) {
+    const list = lists.find(l => l.id === id); if (!list) return;
+    const cnt = tasks.filter(t => t.listId === id).length;
+    const msg = cnt > 0 ? `Delete "${list.name}" and its ${cnt} task(s)? Can't be undone.` : `Delete empty list "${list.name}"?`;
+    if (!confirm(msg)) return;
+    await safe(async () => {
+      const r = await api('DELETE', `/api/lists/${id}`);
+      lists = r.lists; tasks = r.tasks;
+      if (currentFilter.type === 'list' && currentFilter.id === id) currentFilter = { type:'smart', key:'today' };
+    });
+  }
+
+  // ── Task CRUD ──────────────────────────────────────────────────────────────
+  document.getElementById('quickAddForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const title  = document.getElementById('quickTitle').value.trim();
+    const due    = document.getElementById('quickDue').value   || null;
+    const listId = Number(document.getElementById('quickList').value);
+    if (!title) return;
+    await safe(async () => {
+      const r = await api('POST', '/api/tasks', { title, due, listId });
+      applyState(r);
+    });
+    document.getElementById('quickTitle').value = '';
+    document.getElementById('quickDue').value   = '';
+    document.getElementById('quickTitle').focus();
+  });
+
+  async function toggleComplete(id) {
+    const task = tasks.find(t => t.id === id); if (!task) return;
+    await safe(async () => {
+      const r = await api('PUT', `/api/tasks/${id}`, { ...task, completed: !task.completed });
+      applyState(r);
+    });
+  }
+
+  async function updateTaskField(id, changes) {
+    const task = tasks.find(t => t.id === id); if (!task) return;
+    await safe(async () => {
+      const r = await api('PUT', `/api/tasks/${id}`, { ...task, ...changes });
+      applyState(r);
+    });
+  }
+
+  async function deleteTask(id) {
+    if (!confirm("Delete this task? This can't be undone.")) return;
+    await safe(async () => {
+      const r = await api('DELETE', `/api/tasks/${id}`);
+      applyState(r); expandedTaskId = null;
+    });
+  }
+
+  // ── Subtask CRUD ───────────────────────────────────────────────────────────
+  async function addSubtask(taskId, text) {
+    await safe(async () => { const r = await api('POST', '/api/subtasks', { taskId, text }); applyState(r); });
+  }
+  async function toggleSubtask(stId) {
+    const task = tasks.find(t => t.subtasks?.some(s => s.id === stId));
+    const st   = task?.subtasks?.find(s => s.id === stId); if (!st) return;
+    await safe(async () => { const r = await api('PUT', `/api/subtasks/${stId}`, { done: !st.done }); applyState(r); });
+  }
+  async function updateSubtaskText(stId, text) {
+    await safe(async () => { const r = await api('PUT', `/api/subtasks/${stId}`, { text }); applyState(r); });
+  }
+  async function deleteSubtask(stId) {
+    await safe(async () => { const r = await api('DELETE', `/api/subtasks/${stId}`); applyState(r); });
+  }
+
+  // ── Filters & sorting ──────────────────────────────────────────────────────
+  function setFilter(f) { currentFilter = f; expandedTaskId = null; currentView = 'list'; updateViewUI(); renderAll(); }
+
+  const PRIORITY_RANK = { high:3, medium:2, low:1, none:0 };
+  function compareTasks(a, b) {
+    if (a.completed !== b.completed) return a.completed ? 1 : -1;
+    const ad = a.due || '9999-99-99', bd = b.due || '9999-99-99';
+    if (ad !== bd) return ad < bd ? -1 : 1;
+    return (PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]) || (a.createdAt < b.createdAt ? -1 : 1);
+  }
+
+  function getViewTasks() {
+    const today = todayISO(), week = addDaysISO(today, 7);
+    let list, title;
+    if (currentFilter.type === 'smart') {
+      if (currentFilter.key === 'today')     { list = tasks.filter(t => !t.completed && t.due && t.due <= today); title = 'Today'; }
+      else if (currentFilter.key === 'upcoming') { list = tasks.filter(t => !t.completed && t.due && t.due > today && t.due <= week); title = 'Upcoming (7 days)'; }
+      else if (currentFilter.key === 'all')  { list = (showCompleted ? tasks : tasks.filter(t => !t.completed)); title = 'All Tasks'; }
+      else { list = tasks.filter(t => t.completed).sort((a,b)=>(b.completedAt||'') < (a.completedAt||'') ? -1 : 1); return { title:'Completed', tasks:list }; }
+    } else if (currentFilter.type === 'list') {
+      const obj = lists.find(l => l.id === currentFilter.id);
+      list  = (showCompleted ? tasks : tasks.filter(t => !t.completed)).filter(t => t.listId === currentFilter.id);
+      title = obj ? obj.name : 'List';
+    } else {
+      list  = tasks.filter(t => t.due === currentFilter.date);
+      const dt = new Date(currentFilter.date + 'T00:00:00');
+      title = dt.toLocaleDateString('en-IN', { weekday:'long', day:'numeric', month:'long' });
+    }
+    list.sort(compareTasks);
+    return { title, tasks: list };
+  }
+
+  // ── Render: leaf badge ─────────────────────────────────────────────────────
+  function renderLeafBadge() {
+    const n = new Date();
+    document.getElementById('leafStrip').textContent = n.toLocaleDateString('en-IN',{weekday:'short',month:'short'}).toUpperCase();
+    document.getElementById('leafDay').textContent   = n.getDate();
+  }
+
+  // ── Render: rail ──────────────────────────────────────────────────────────
+  function renderRail() {
+    const today = todayISO(), week = addDaysISO(today,7);
+    document.getElementById('countToday').textContent     = tasks.filter(t=>!t.completed&&t.due&&t.due<=today).length;
+    document.getElementById('countUpcoming').textContent  = tasks.filter(t=>!t.completed&&t.due&&t.due>today&&t.due<=week).length;
+    document.getElementById('countAll').textContent       = tasks.filter(t=>!t.completed).length;
+    document.getElementById('countCompleted').textContent = tasks.filter(t=>t.completed).length;
+
+    ['Today','Upcoming','All','Completed'].forEach(k => {
+      document.getElementById('smart'+k).classList.toggle('active', currentFilter.type==='smart'&&currentFilter.key===k.toLowerCase());
+    });
+
+    const container = document.getElementById('listsContainer');
+    container.innerHTML = '';
+    lists.forEach(list => {
+      const cnt    = tasks.filter(t=>!t.completed&&t.listId===list.id).length;
+      const active = currentFilter.type==='list'&&currentFilter.id===list.id;
+      const item   = document.createElement('div');
+      item.className = 'rail-item' + (active ? ' active' : '');
+      item.style.borderLeftColor = list.color;
+      if (active) item.style.background = hexRgba(list.color, 0.12);
+      item.setAttribute('role','button'); item.tabIndex = 0;
+
+      const left = document.createElement('span');
+      left.style.cssText = 'display:flex;align-items:center;overflow:hidden';
+      const dot  = document.createElement('span');
+      dot.className = 'list-color-dot'; dot.style.background = list.color;
+      const nm   = document.createElement('span');
+      nm.textContent = list.name; nm.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      left.append(dot, nm);
+
+      const right = document.createElement('span');
+      right.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0';
+      const countSpan = document.createElement('span');
+      countSpan.className = 'rail-count'; countSpan.textContent = cnt;
+      const del = document.createElement('button');
+      del.className = 'rail-delete'; del.textContent = '✕'; del.setAttribute('aria-label','Delete list '+list.name);
+      right.append(countSpan, del);
+      item.append(left, right);
+
+      item.addEventListener('click', e => { if (e.target === del) return; setFilter({type:'list',id:list.id}); });
+      item.addEventListener('keydown', e => { if (e.key==='Enter'||e.key===' ') { e.preventDefault(); setFilter({type:'list',id:list.id}); }});
+      del.addEventListener('click', e => { e.stopPropagation(); deleteList(list.id); });
+      container.appendChild(item);
+    });
+  }
+
+  ['Today','Upcoming','All','Completed'].forEach(k => {
+    document.getElementById('smart'+k).addEventListener('click', () => setFilter({type:'smart',key:k.toLowerCase()}));
+  });
+
+  // ── Render: quick-add list options ────────────────────────────────────────
+  function renderQuickListOptions() {
+    const ql = document.getElementById('quickList');
+    const prev = ql.value;
+    ql.innerHTML = '';
+    lists.forEach(l => {
+      const opt = document.createElement('option');
+      opt.value = l.id; opt.textContent = l.name; ql.appendChild(opt);
+    });
+    if (currentFilter.type === 'list') ql.value = currentFilter.id;
+    else if (lists.some(l=>l.id==Number(prev))) ql.value = prev;
+  }
+
+  // ── Render: task detail ────────────────────────────────────────────────────
+  function buildDetail(task) {
+    const detail = document.createElement('div');
+    detail.className = 'task-detail panel';
+
+    const notesArea = document.createElement('textarea');
+    notesArea.placeholder = 'Notes…'; notesArea.value = task.notes || '';
+    notesArea.addEventListener('change', () => updateTaskField(task.id, { notes: notesArea.value }));
+    detail.appendChild(notesArea);
+
+    // Row: due date / time / priority
+    const row1 = document.createElement('div'); row1.className = 'detail-row';
+    const mkLabel = t => { const l=document.createElement('label'); l.textContent=t; return l; };
+
+    const dueInput = document.createElement('input'); dueInput.type='date'; dueInput.value=task.due||'';
+    dueInput.addEventListener('change', () => updateTaskField(task.id, { due: dueInput.value||null, reminderNotified:false }));
+
+    const timeInput = document.createElement('input'); timeInput.type='time'; timeInput.value=task.dueTime||'';
+    timeInput.addEventListener('change', () => updateTaskField(task.id, { dueTime: timeInput.value||null, reminderNotified:false }));
+
+    const priSelect = document.createElement('select');
+    ['none','low','medium','high'].forEach(p => {
+      const o = document.createElement('option'); o.value=p; o.textContent=p[0].toUpperCase()+p.slice(1);
+      if(p===task.priority) o.selected=true; priSelect.appendChild(o);
+    });
+    priSelect.addEventListener('change', () => updateTaskField(task.id, { priority: priSelect.value }));
+
+    row1.append(mkLabel('Due'), dueInput, timeInput, mkLabel('Priority'), priSelect);
+    detail.appendChild(row1);
+
+    // Row: recurrence / list
+    const row2 = document.createElement('div'); row2.className = 'detail-row';
+    const recSelect = document.createElement('select');
+    [['none','Never'],['daily','Daily'],['weekly','Weekly'],['monthly','Monthly']].forEach(([v,l]) => {
+      const o = document.createElement('option'); o.value=v; o.textContent=l;
+      if(v===task.recurrence) o.selected=true; recSelect.appendChild(o);
+    });
+    recSelect.addEventListener('change', () => updateTaskField(task.id, { recurrence: recSelect.value }));
+
+    const listSelect = document.createElement('select');
+    lists.forEach(l => {
+      const o = document.createElement('option'); o.value=l.id; o.textContent=l.name;
+      if(l.id===task.listId) o.selected=true; listSelect.appendChild(o);
+    });
+    listSelect.addEventListener('change', () => updateTaskField(task.id, { listId: Number(listSelect.value) }));
+
+    row2.append(mkLabel('Repeats'), recSelect, mkLabel('List'), listSelect);
+    detail.appendChild(row2);
+
+    // Subtasks
+    const stList = document.createElement('div'); stList.className = 'subtask-list';
+    (task.subtasks || []).forEach(st => {
+      const row = document.createElement('div');
+      row.className = 'subtask-row' + (st.done ? ' done' : '');
+      const cb = document.createElement('input'); cb.type='checkbox'; cb.checked=st.done;
+      cb.addEventListener('change', () => toggleSubtask(st.id));
+      const txt = document.createElement('input'); txt.type='text'; txt.value=st.text;
+      txt.addEventListener('change', () => updateSubtaskText(st.id, txt.value.trim()||st.text));
+      const del = document.createElement('button'); del.className='btn-ghost'; del.style.padding='2px 6px'; del.textContent='✕';
+      del.addEventListener('click', () => deleteSubtask(st.id));
+      row.append(cb, txt, del); stList.appendChild(row);
+    });
+    detail.appendChild(stList);
+
+    const addStForm = document.createElement('form'); addStForm.className = 'add-subtask-row';
+    const addStInput = document.createElement('input'); addStInput.type='text'; addStInput.placeholder='Add a subtask…';
+    const addStBtn = document.createElement('button'); addStBtn.type='submit'; addStBtn.className='btn-ghost'; addStBtn.textContent='+ Add';
+    addStForm.append(addStInput, addStBtn);
+    addStForm.addEventListener('submit', e => { e.preventDefault(); const v=addStInput.value.trim(); if(!v) return; addSubtask(task.id,v); });
+    detail.appendChild(addStForm);
+
+    const actions = document.createElement('div'); actions.className = 'detail-actions';
+    const delBtn   = document.createElement('button'); delBtn.className='btn-danger'; delBtn.textContent='🗑 Delete';
+    delBtn.addEventListener('click', () => deleteTask(task.id));
+    const closeBtn = document.createElement('button'); closeBtn.className='btn-ghost'; closeBtn.textContent='Close';
+    closeBtn.addEventListener('click', () => { expandedTaskId=null; renderAll(); });
+    actions.append(delBtn, closeBtn);
+    detail.appendChild(actions);
+
+    return detail;
+  }
+
+  // ── Render: task card ──────────────────────────────────────────────────────
+  function buildCard(task) {
+    const wrap = document.createElement('div');
+    const card = document.createElement('div');
+    card.className = 'task-card' + (task.completed ? ' completed' : '');
+
+    if (task.priority !== 'none') {
+      const flag = document.createElement('div');
+      flag.className = `priority-flag priority-${task.priority}`;
+      card.appendChild(flag);
+    }
+
+    const check = document.createElement('button'); check.className='task-check';
+    check.setAttribute('aria-label', task.completed ? 'Mark incomplete' : 'Mark complete');
+    check.innerHTML = '<svg width="11" height="9" viewBox="0 0 11 9" fill="none"><path d="M1 4.5L4 7.5L10 1.5" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    check.addEventListener('click', () => toggleComplete(task.id));
+    card.appendChild(check);
+
+    const main = document.createElement('div'); main.className = 'task-main';
+    const titleRow = document.createElement('div'); titleRow.className = 'task-title-row';
+    const titleSpan = document.createElement('span'); titleSpan.className='task-title'; titleSpan.textContent=task.title;
+    const star = document.createElement('button'); star.className='star-btn'+(task.starred?' active':''); star.textContent='★';
+    star.setAttribute('aria-label', task.starred?'Unstar':'Star');
+    star.addEventListener('click', () => updateTaskField(task.id, { starred: !task.starred }));
+    titleRow.append(titleSpan, star);
+    main.appendChild(titleRow);
+
+    const meta = document.createElement('div'); meta.className = 'task-meta';
+    const listObj = lists.find(l => l.id === task.listId);
+    if (listObj) {
+      const lc = document.createElement('span'); lc.className='chip list-chip';
+      lc.style.setProperty('--chip-bg',    hexRgba(listObj.color,.14));
+      lc.style.setProperty('--chip-color', listObj.color);
+      lc.textContent = listObj.name; meta.appendChild(lc);
+    }
+    if (task.due) {
+      const today = todayISO(), tomorrow = addDaysISO(today,1);
+      const dc = document.createElement('span');
+      let cls = 'chip due-chip';
+      if (!task.completed && task.due < today) cls+=' overdue';
+      else if (task.due === today) cls+=' today';
+      dc.className = cls;
+      let label = task.due===today?'Today':task.due===tomorrow?'Tomorrow':new Date(task.due+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'});
+      if (task.dueTime) label += ', '+formatTime(task.dueTime);
+      dc.textContent = label; meta.appendChild(dc);
+    }
+    if ((task.subtasks||[]).length > 0) {
+      const done = task.subtasks.filter(s=>s.done).length;
+      const pr = document.createElement('span'); pr.className='subtask-progress';
+      pr.textContent = `${done}/${task.subtasks.length}`; meta.appendChild(pr);
+    }
+    if (task.recurrence !== 'none') {
+      const ri = document.createElement('span'); ri.className='recur-icon'; ri.title='Repeats '+task.recurrence; ri.textContent='↻'; meta.appendChild(ri);
+    }
+    main.appendChild(meta);
+    card.appendChild(main);
+
+    const exp = document.createElement('button'); exp.className='task-expand-btn';
+    exp.textContent = expandedTaskId===task.id ? '︿' : '⌄';
+    exp.addEventListener('click', () => { expandedTaskId = expandedTaskId===task.id ? null : task.id; renderAll(); });
+    card.appendChild(exp);
+
+    wrap.appendChild(card);
+    if (expandedTaskId === task.id) wrap.appendChild(buildDetail(task));
+    return wrap;
+  }
+
+  // ── Render: list view ─────────────────────────────────────────────────────
+  function renderListView() {
+    const { title, tasks: list } = getViewTasks();
+    document.getElementById('viewTitle').textContent = title;
+    const showToggleApplies = (currentFilter.type==='smart'&&currentFilter.key==='all') || currentFilter.type==='list';
+    document.getElementById('showCompletedWrap').hidden = !showToggleApplies;
+    document.getElementById('showCompletedCheckbox').checked = showCompleted;
+
+    const el = document.getElementById('taskListEl'); el.innerHTML = '';
+    if (!list.length) {
+      const em = document.createElement('div'); em.className='empty-note';
+      em.textContent = currentFilter.type==='smart'&&currentFilter.key==='today' ? 'Nothing due today. Enjoy the breathing room.'
+        : currentFilter.type==='smart'&&currentFilter.key==='upcoming' ? 'Nothing on the calendar for the next 7 days.'
+        : currentFilter.type==='smart'&&currentFilter.key==='completed' ? 'No completed tasks yet.'
+        : 'No tasks here yet. Add one above.';
+      el.appendChild(em); return;
+    }
+    list.forEach(t => el.appendChild(buildCard(t)));
+  }
+
+  document.getElementById('showCompletedCheckbox').addEventListener('change', e => { showCompleted = e.target.checked; renderListView(); });
+
+  // ── Render: calendar ──────────────────────────────────────────────────────
+  function initCalendar() { const n=new Date(); calYear=n.getFullYear(); calMonth=n.getMonth(); }
+  initCalendar();
+
+  function renderCalendar() {
+    document.getElementById('calMonthLabel').textContent =
+      new Date(calYear, calMonth, 1).toLocaleDateString('en-IN',{month:'long',year:'numeric'});
+    const grid = document.getElementById('calGrid'); grid.innerHTML='';
+    ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach(w => {
+      const el=document.createElement('div'); el.className='cal-weekday'; el.textContent=w; grid.appendChild(el);
+    });
+    const first   = new Date(calYear,calMonth,1);
+    const offset  = first.getDay();
+    const days    = new Date(calYear,calMonth+1,0).getDate();
+    const prevDays= new Date(calYear,calMonth,0).getDate();
+    const today   = todayISO();
+    const cells   = [];
+    for (let i=offset-1;i>=0;i--) cells.push({day:prevDays-i,other:true,dateStr:null});
+    for (let d=1;d<=days;d++) cells.push({day:d,other:false,dateStr:isoDate(calYear,calMonth,d)});
+    let next=1; while(cells.length%7!==0) cells.push({day:next++,other:true,dateStr:null});
+
+    cells.forEach(cell => {
+      const el=document.createElement('div');
+      el.className='cal-day'+(cell.other?' other-month':'')+(cell.dateStr===today?' today':'')+(cell.dateStr===selectedCalDate?' selected':'');
+      const num=document.createElement('div'); num.className='cal-day-num'; num.textContent=cell.day;
+      el.appendChild(num);
+      if (cell.dateStr) {
+        const dayTasks=tasks.filter(t=>t.due===cell.dateStr);
+        if (dayTasks.length) {
+          const dots=document.createElement('div'); dots.className='cal-dots';
+          dayTasks.slice(0,4).forEach(t => {
+            const dot=document.createElement('span'); dot.className='cal-dot';
+            const lObj=lists.find(l=>l.id===t.listId); dot.style.background=lObj?lObj.color:'#999'; dots.appendChild(dot);
+          });
+          el.appendChild(dots);
+          if (dayTasks.length>4) { const m=document.createElement('div'); m.className='cal-more'; m.textContent=`+${dayTasks.length-4}`; el.appendChild(m); }
+        }
+        el.addEventListener('click', () => { selectedCalDate=cell.dateStr; setFilter({type:'date',date:cell.dateStr}); });
+      }
+      grid.appendChild(el);
+    });
+  }
+
+  document.getElementById('calPrev').addEventListener('click', () => { calMonth--; if(calMonth<0){calMonth=11;calYear--;} renderCalendar(); });
+  document.getElementById('calNext').addEventListener('click', () => { calMonth++; if(calMonth>11){calMonth=0;calYear++;} renderCalendar(); });
+  document.getElementById('calToday').addEventListener('click', () => { initCalendar(); renderCalendar(); });
+
+  // ── View toggle ────────────────────────────────────────────────────────────
+  function updateViewUI() {
+    document.getElementById('viewListBtn').classList.toggle('active', currentView==='list');
+    document.getElementById('viewCalBtn').classList.toggle('active', currentView==='calendar');
+    document.getElementById('listViewSection').hidden    = currentView!=='list';
+    document.getElementById('calendarViewSection').hidden= currentView!=='calendar';
+  }
+  document.getElementById('viewListBtn').addEventListener('click', () => { currentView='list'; updateViewUI(); renderAll(); });
+  document.getElementById('viewCalBtn').addEventListener('click', () => { currentView='calendar'; updateViewUI(); renderAll(); });
+
+  // ── renderAll ──────────────────────────────────────────────────────────────
+  function renderAll() {
+    renderLeafBadge();
+    renderRail();
+    renderQuickListOptions();
+    if (currentView==='list') renderListView(); else renderCalendar();
+  }
+
+  // ── Init ───────────────────────────────────────────────────────────────────
+  overlay.hidden = false;
+  try {
+    const me = await api('GET', '/api/auth/me');
+    document.getElementById('usernameChip').textContent = '👤 ' + me.user.username;
+    loadingMsg.textContent = 'Loading your tasks…';
+    const data = await api('GET', '/api/data');
+    lists = data.lists; tasks = data.tasks;
+    overlay.hidden = true;
+    checkReminders();
+    renderAll();
+  } catch (err) {
+    if (err.message !== 'auth') {
+      loadingMsg.textContent = 'Failed to load. Please refresh the page.';
+    }
+  }
+})();
+</script>
+</body>
+</html>

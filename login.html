@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DayLeaf — Sign in</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="auth-page">
+  <div class="auth-card">
+
+    <div class="auth-brand">
+      <span class="brand-mark">✓</span>
+      <h1 style="font-size:20px;color:var(--ink)">DayLeaf</h1>
+    </div>
+
+    <div class="auth-tabs">
+      <button class="auth-tab active" id="tabLogin"    onclick="switchTab('login')">Sign in</button>
+      <button class="auth-tab"        id="tabRegister" onclick="switchTab('register')">Create account</button>
+    </div>
+
+    <!-- Login form -->
+    <form class="auth-form" id="loginForm" onsubmit="handleLogin(event)">
+      <div id="loginError" class="auth-error"></div>
+      <div class="field-group">
+        <label for="loginEmail">EMAIL</label>
+        <input id="loginEmail" type="email" placeholder="you@example.com" autocomplete="email" required>
+      </div>
+      <div class="field-group">
+        <label for="loginPassword">PASSWORD</label>
+        <input id="loginPassword" type="password" placeholder="••••••••" autocomplete="current-password" required>
+      </div>
+      <button type="submit" class="btn-primary" id="loginBtn">Sign in</button>
+    </form>
+
+    <!-- Register form -->
+    <form class="auth-form" id="registerForm" hidden onsubmit="handleRegister(event)">
+      <div id="registerError" class="auth-error"></div>
+      <div class="field-group">
+        <label for="regUsername">USERNAME</label>
+        <input id="regUsername" type="text" placeholder="yourname" maxlength="50" autocomplete="username" required>
+      </div>
+      <div class="field-group">
+        <label for="regEmail">EMAIL</label>
+        <input id="regEmail" type="email" placeholder="you@example.com" autocomplete="email" required>
+      </div>
+      <div class="field-group">
+        <label for="regPassword">PASSWORD <span style="font-weight:400">(min 6 chars)</span></label>
+        <input id="regPassword" type="password" placeholder="••••••••" autocomplete="new-password" required minlength="6">
+      </div>
+      <div class="field-group">
+        <label for="regConfirm">CONFIRM PASSWORD</label>
+        <input id="regConfirm" type="password" placeholder="••••••••" autocomplete="new-password" required>
+      </div>
+      <button type="submit" class="btn-primary" id="registerBtn">Create account</button>
+    </form>
+
+    <p class="auth-footer">Your tasks are private and stored securely in a database.</p>
+  </div>
+</div>
+
+<script>
+  // If already logged in, redirect
+  fetch('/api/auth/me', { credentials: 'include' })
+    .then(r => { if (r.ok) window.location.href = '/'; })
+    .catch(() => {});
+
+  function switchTab(tab) {
+    document.getElementById('tabLogin').classList.toggle('active', tab === 'login');
+    document.getElementById('tabRegister').classList.toggle('active', tab === 'register');
+    document.getElementById('loginForm').hidden    = tab !== 'login';
+    document.getElementById('registerForm').hidden = tab !== 'register';
+    clearErrors();
+  }
+
+  function clearErrors() {
+    document.getElementById('loginError').classList.remove('show');
+    document.getElementById('registerError').classList.remove('show');
+  }
+
+  function showError(id, msg) {
+    const el = document.getElementById(id);
+    el.textContent = msg;
+    el.classList.add('show');
+  }
+
+  function setLoading(btnId, loading) {
+    const btn = document.getElementById(btnId);
+    btn.disabled = loading;
+    btn.textContent = loading
+      ? (btnId === 'loginBtn' ? 'Signing in…' : 'Creating account…')
+      : (btnId === 'loginBtn' ? 'Sign in' : 'Create account');
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    clearErrors();
+    setLoading('loginBtn', true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email:    document.getElementById('loginEmail').value,
+          password: document.getElementById('loginPassword').value
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) { showError('loginError', data.error || 'Login failed'); return; }
+      window.location.href = '/';
+    } catch (err) {
+      showError('loginError', 'Network error – please try again');
+    } finally {
+      setLoading('loginBtn', false);
+    }
+  }
+
+  async function handleRegister(e) {
+    e.preventDefault();
+    clearErrors();
+    const password = document.getElementById('regPassword').value;
+    const confirm  = document.getElementById('regConfirm').value;
+    if (password !== confirm) { showError('registerError', 'Passwords do not match'); return; }
+    setLoading('registerBtn', true);
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('regUsername').value,
+          email:    document.getElementById('regEmail').value,
+          password
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) { showError('registerError', data.error || 'Registration failed'); return; }
+      window.location.href = '/';
+    } catch (err) {
+      showError('registerError', 'Network error – please try again');
+    } finally {
+      setLoading('registerBtn', false);
+    }
+  }
+</script>
+</body>
+</html>
