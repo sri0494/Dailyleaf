@@ -30,6 +30,7 @@
     <button id="themeToggle" class="btn-ghost" aria-label="Toggle dark mode">🌙</button>
     <button id="settingsToggle" class="btn-ghost" aria-expanded="false">⚙ Settings</button>
     <a href="/dashboard.html" class="btn-outline">📊 Progress</a>
+    <button id="logoutBtn" class="btn-logout">⏻ Logout</button>
   </div>
 </header>
 
@@ -40,7 +41,6 @@
     <label  class="btn-outline" style="cursor:pointer">
       ⭱ Import backup <input type="file" id="importInput" accept="application/json" hidden>
     </label>
-    <button id="logoutBtn"  class="btn-ghost">⇠ Logout</button>
     <button id="clearBtn"   class="btn-danger">⨯ Clear all tasks</button>
   </div>
 </div>
@@ -67,17 +67,53 @@
   </nav>
 
   <div>
-    <section class="hero-row">
+    <section class="composer-wrap">
+      <!-- Tear-off date badge -->
       <div class="leaf-badge">
         <span class="leaf-strip" id="leafStrip">—</span>
         <span class="leaf-day"   id="leafDay">—</span>
       </div>
-      <form id="quickAddForm" class="quick-add">
-        <input type="text" id="quickTitle" placeholder="Add a task…" autocomplete="off">
-        <input type="date" id="quickDue"   aria-label="Due date">
-        <select id="quickList" aria-label="List"></select>
-        <button type="submit">Add</button>
-      </form>
+
+      <!-- Expandable task composer card -->
+      <div class="composer-card">
+        <!-- Top row: date / list / priority -->
+        <div class="composer-top-row">
+          <div class="composer-field">
+            <span class="composer-label">📅 Due</span>
+            <input type="date" id="quickDue" class="composer-ctrl" aria-label="Due date">
+          </div>
+          <div class="composer-field">
+            <span class="composer-label">📋 List</span>
+            <select id="quickList" class="composer-ctrl" aria-label="List"></select>
+          </div>
+          <div class="composer-field">
+            <span class="composer-label">🚩 Priority</span>
+            <select id="quickPriority" class="composer-ctrl" aria-label="Priority">
+              <option value="none">None</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Main row: mic + text input + add button -->
+        <form id="quickAddForm" class="composer-main-row">
+          <button type="button" id="composerMic" class="mic-btn" title="Tap to speak your task (Chrome/Edge)">🎤</button>
+          <input type="text" id="quickTitle" class="composer-title-input"
+                 placeholder="Type a task… or tap 🎤 to speak" autocomplete="off">
+          <button type="submit" class="composer-add-btn">+ Add Task</button>
+        </form>
+
+        <!-- Voice status bar -->
+        <div class="mic-status-bar" id="micStatusBar" hidden>
+          <span class="mic-dot"></span>
+          <span id="micStatusText">Listening… speak your task</span>
+          <button type="button" id="micStopBtn" class="mic-stop-btn">■ Stop</button>
+        </div>
+      </div>
+
+      <!-- List / Calendar toggle -->
       <div class="view-switch">
         <button type="button" id="viewListBtn" class="active">List</button>
         <button type="button" id="viewCalBtn">Calendar</button>
@@ -209,6 +245,82 @@
     window.location.href = '/login.html';
   });
 
+  // ── Voice recording for task composer ─────────────────────────────────────
+  const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let voiceRec = null, voiceActive = false;
+  const composerMicBtn  = document.getElementById('composerMic');
+  const micStatusBar    = document.getElementById('micStatusBar');
+  const micStatusText   = document.getElementById('micStatusText');
+  const micStopBtn      = document.getElementById('micStopBtn');
+
+  function stopVoice() {
+    voiceActive = false;
+    composerMicBtn.classList.remove('recording');
+    composerMicBtn.textContent = '🎤';
+    micStatusBar.hidden = true;
+    if (voiceRec) { try { voiceRec.stop(); } catch(_){} }
+  }
+
+  if (SpeechRecognitionAPI) {
+    voiceRec = new SpeechRecognitionAPI();
+    voiceRec.continuous      = false;
+    voiceRec.interimResults  = true;
+    voiceRec.lang            = 'en-IN';
+
+    voiceRec.onresult = (event) => {
+      let interim = '', final = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const t = event.results[i][0].transcript;
+        if (event.results[i].isFinal) final += t;
+        else interim += t;
+      }
+      const heard = (final || interim).trim();
+      document.getElementById('quickTitle').value = heard;
+      if (heard) micStatusText.textContent = `Heard: "${heard.slice(0, 40)}${heard.length > 40 ? '…' : ''}"`;
+    };
+
+    voiceRec.onend = () => {
+      stopVoice();
+      const title = document.getElementById('quickTitle').value.trim();
+      if (title) {
+        document.getElementById('quickTitle').focus();
+        showToast('🎤 Got it: "' + title.slice(0, 50) + (title.length > 50 ? '…' : '') + '"');
+      }
+    };
+
+    voiceRec.onerror = (event) => {
+      stopVoice();
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        showToast('🎤 Mic access denied — allow it in your browser settings.');
+      } else if (event.error === 'no-speech') {
+        showToast('🎤 No speech detected. Try again.');
+      } else if (event.error !== 'aborted') {
+        showToast('🎤 Voice error: ' + event.error);
+      }
+    };
+
+    composerMicBtn.addEventListener('click', () => {
+      if (voiceActive) { stopVoice(); return; }
+      document.getElementById('quickTitle').value = '';
+      voiceActive = true;
+      composerMicBtn.classList.add('recording');
+      composerMicBtn.textContent = '⏹';
+      micStatusBar.hidden = false;
+      micStatusText.textContent = 'Listening… speak your task';
+      try { voiceRec.start(); } catch(e) { stopVoice(); showToast('🎤 Could not start recording.'); }
+    });
+
+    micStopBtn.addEventListener('click', stopVoice);
+  } else {
+    // Browser doesn't support Web Speech API
+    composerMicBtn.title   = 'Voice input requires Chrome or Edge';
+    composerMicBtn.style.opacity = '0.35';
+    composerMicBtn.style.cursor  = 'not-allowed';
+    composerMicBtn.addEventListener('click', () =>
+      showToast('🎤 Voice input only works in Chrome or Edge.')
+    );
+  }
+
   // Notifications
   const notifToggleBtn = document.getElementById('notifToggle');
   function updateNotifUI() { notifToggleBtn.textContent = notificationsOn ? '🔔 Reminders on' : '🔕 Enable reminders'; }
@@ -322,16 +434,17 @@
   // ── Task CRUD ──────────────────────────────────────────────────────────────
   document.getElementById('quickAddForm').addEventListener('submit', async e => {
     e.preventDefault();
-    const title  = document.getElementById('quickTitle').value.trim();
-    const due    = document.getElementById('quickDue').value   || null;
-    const listId = Number(document.getElementById('quickList').value);
-    if (!title) return;
+    const title    = document.getElementById('quickTitle').value.trim();
+    const due      = document.getElementById('quickDue').value || null;
+    const listId   = Number(document.getElementById('quickList').value);
+    const priority = document.getElementById('quickPriority').value;
+    if (!title) { document.getElementById('quickTitle').focus(); return; }
+    if (voiceActive && voiceRec) voiceRec.stop();
     await safe(async () => {
-      const r = await api('POST', '/api/tasks', { title, due, listId });
+      const r = await api('POST', '/api/tasks', { title, due, listId, priority });
       applyState(r);
     });
     document.getElementById('quickTitle').value = '';
-    document.getElementById('quickDue').value   = '';
     document.getElementById('quickTitle').focus();
   });
 

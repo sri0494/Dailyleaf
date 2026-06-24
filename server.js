@@ -31,12 +31,25 @@ const pool = new Pool({
   max: 5
 });
 
+// Print a masked URL on startup so you can see exactly what value is being used.
+const dbUrl = process.env.DATABASE_URL || '';
+if (!dbUrl) {
+  console.error('\u2717 DATABASE_URL is not set.');
+  console.error('  → Render dashboard → PostgreSQL → Connections → External Database URL');
+  console.error('  → Paste it into Web Service → Environment → DATABASE_URL');
+  process.exit(1);
+}
+const maskedUrl = dbUrl.replace(/:([^@]+)@/, ':****@');
+console.log('Connecting to:', maskedUrl);
+
 // Verify the connection on startup so bad URLs give a clear error immediately.
 pool.connect()
   .then(client => { client.release(); console.log('\u2713 Database connected'); })
   .catch(err => {
     console.error('\u2717 Database connection failed:', err.message);
-    console.error('  Set DATABASE_URL to the External Database URL from Render.');
+    console.error('  Current DATABASE_URL:', maskedUrl);
+    console.error('  Make sure you used the External Database URL (full hostname with domain).');
+    console.error('  Example: postgresql://user:pass@dpg-xxx.oregon-postgres.render.com/dayleaf');
     process.exit(1);
   });
 
@@ -288,13 +301,13 @@ app.delete('/api/lists/:id', auth, async (req, res) => {
 // ─── Tasks ────────────────────────────────────────────────────────────────────
 
 app.post('/api/tasks', auth, async (req, res) => {
-  const { listId, title, due, dueTime } = req.body || {};
+  const { listId, title, due, dueTime, priority } = req.body || {};
   if (!title?.trim()) return res.status(400).json({ error: 'Title is required' });
   if (!listId)        return res.status(400).json({ error: 'listId is required' });
   try {
     await pool.query(
-      'INSERT INTO tasks (user_id,list_id,title,due,due_time) VALUES ($1,$2,$3,$4,$5)',
-      [req.session.userId, listId, title.trim(), due || null, dueTime || null]
+      'INSERT INTO tasks (user_id,list_id,title,due,due_time,priority) VALUES ($1,$2,$3,$4,$5,$6)',
+      [req.session.userId, listId, title.trim(), due || null, dueTime || null, priority || 'none']
     );
     res.status(201).json({ tasks: await getAllTasks(req.session.userId) });
   } catch (err) {
